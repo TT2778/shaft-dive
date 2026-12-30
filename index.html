@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0b0e14" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>深井穿刺 — SHAFT DIVE</title>
+    <!-- 本地托管 Space Grotesk 与 JetBrains Mono 等宽数字字体 -->
+    <link rel="stylesheet" href="./assets/fonts.css" />
+    <!-- 中文极简无衬线字体 Noto Sans SC（按字形分片按需加载） -->
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@500;700&display=swap"
+    />
+  </head>
+  <body>
+    <div id="app" data-phase="ready">
+      <canvas id="game-canvas" aria-label="深井穿刺游戏画布"></canvas>
+      <!-- 俯冲极简放射状速度线叠加层 -->
+      <canvas id="speed-lines-canvas" class="speed-lines-canvas" aria-hidden="true"></canvas>
+
+      <!-- 去框化极简机能风 HUD（无厚重底框与竖分割线） -->
+      <header id="hud" class="hud" aria-live="polite">
+        <!-- 左上主视觉：得分 + 动态情境区（倍率 / 连击衰减条） -->
+        <div class="hud-left">
+          <span class="hud-corner hud-corner--tl" aria-hidden="true"></span>
+          <div class="hud-score-block">
+            <span class="hud-zh-label">得分</span>
+            <span id="hud-score" class="hud-score-value">0</span>
+          </div>
+
+          <div class="hud-dynamic-row">
+            <span id="hud-mult" class="hud-mult">1x</span>
+            <div id="hud-combo-wrap" class="hud-combo-wrap" hidden>
+              <div class="hud-combo-head">
+                <span id="hud-combo-value" class="hud-combo-num">×1</span>
+                <span class="hud-combo-tag">连击</span>
+              </div>
+              <div class="hud-combo-track">
+                <div id="hud-combo-bar-fill" class="hud-combo-fill"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右上弱化参考：最高分 / 新纪录提示 + 深度微刻度 + 极简暂停标 -->
+        <div class="hud-right">
+          <span class="hud-corner hud-corner--tr" aria-hidden="true"></span>
+          <div class="hud-meta-stack">
+            <div class="hud-meta-row">
+              <span id="hud-record-flag" class="hud-record-flag" hidden>新纪录</span>
+              <span class="hud-meta-label">最高</span>
+              <span id="hud-best" class="hud-meta-value">0</span>
+            </div>
+            <div class="hud-meta-row">
+              <span class="hud-meta-label">深度</span>
+              <span id="hud-depth" class="hud-meta-value">0m</span>
+              <span id="hud-depth-ticks" class="hud-depth-ticks" aria-hidden="true"></span>
+            </div>
+          </div>
+
+          <button
+            id="pause-button"
+            class="pause-button"
+            type="button"
+            aria-label="暂停游戏"
+            title="暂停（Esc / P）"
+            hidden
+          >
+            <span class="pause-bar"></span>
+            <span class="pause-bar"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 25s 自转阶段提示与击碎反馈 -->
+      <div id="status-strip" class="status-strip" aria-hidden="true">
+        <span id="kinetic-badge" class="kinetic-badge" hidden>自转阶段开启</span>
+        <span id="event-toast" class="event-toast"></span>
+      </div>
+
+      <!-- 擦边险过极简浮字 -->
+      <div id="near-miss-callout" class="near-miss-callout" aria-hidden="true">+50 险过</div>
+
+      <!-- 底部中心玩家方位准星 -->
+      <div id="reticle" class="reticle" aria-hidden="true">
+        <div class="reticle-wing reticle-wing--l"></div>
+        <div class="reticle-core"></div>
+        <div class="reticle-wing reticle-wing--r"></div>
+      </div>
+
+      <!-- 瞬时冲击闪屏层 -->
+      <div id="flash-overlay" class="flash-overlay" aria-hidden="true"></div>
+
+      <!-- 独立背景毛玻璃与暗红暗角层 -->
+      <div id="overlay-backdrop" class="overlay-backdrop" data-state="ready" aria-hidden="true"></div>
+
+      <!-- 开场 / 暂停 / 死亡居中覆盖层 -->
+      <div id="overlay" class="overlay" data-state="ready">
+        <div id="overlay-card" class="overlay-inner">
+          <!-- 开场专属头部（全中文机能排版） -->
+          <div id="ready-hero" class="ready-hero">
+            <div class="overlay-kicker">十二面深井 · 极速坠落</div>
+            <h1 class="overlay-title">深井穿刺</h1>
+            <div class="overlay-subtitle">突破琥珀脆板 · 切入极速穿刺</div>
+          </div>
+
+          <!-- 暂停专属头部 -->
+          <div id="pause-hero" class="pause-hero" hidden>
+            <div class="overlay-kicker">系统挂起</div>
+            <h2 class="overlay-title overlay-title--pause">已暂停</h2>
+          </div>
+
+          <!-- 死亡专属纯 CSS + 内联 SVG 血字演出「DEAD」 -->
+          <div id="dead-hero" class="dead-hero" hidden aria-label="DEAD">
+            <svg
+              class="dead-svg"
+              viewBox="0 0 360 132"
+              role="img"
+              aria-label="DEAD"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <defs>
+                <linearGradient id="dead-blood-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stop-color="#E6192E" />
+                  <stop offset="56%" stop-color="#8B0000" />
+                  <stop offset="100%" stop-color="#4A0000" />
+                </linearGradient>
+                <linearGradient id="dead-drip-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stop-color="#5A0006" />
+                  <stop offset="55%" stop-color="#960815" />
+                  <stop offset="100%" stop-color="#D9162B" />
+                </linearGradient>
+                <filter id="dead-edge-tex" x="-8%" y="-10%" width="116%" height="126%">
+                  <feTurbulence
+                    type="fractalNoise"
+                    baseFrequency="0.065 0.14"
+                    numOctaves="2"
+                    seed="7"
+                    result="noise"
+                  />
+                  <feDisplacementMap
+                    in="SourceGraphic"
+                    in2="noise"
+                    scale="1.6"
+                    xChannelSelector="R"
+                    yChannelSelector="G"
+                  />
+                </filter>
+              </defs>
+
+              <g class="dead-splatter" fill="#9E0B1A">
+                <circle cx="26" cy="34" r="1.8" opacity="0.65" />
+                <circle cx="34" cy="24" r="1.1" opacity="0.45" />
+                <circle cx="19" cy="60" r="1.3" opacity="0.5" />
+                <circle cx="332" cy="28" r="2.0" opacity="0.62" />
+                <circle cx="341" cy="40" r="1.2" opacity="0.44" />
+                <circle cx="326" cy="66" r="1.4" opacity="0.52" />
+                <circle cx="182" cy="14" r="1.3" opacity="0.4" />
+              </g>
+
+              <g class="dead-drips" fill="url(#dead-drip-grad)">
+                <path
+                  class="dead-drip dead-drip--1"
+                  d="M55,70 C55,70 59,70 59,70 L58.4,95 C59.4,98 59.6,101.5 57,103 C54.4,101.5 54.6,98 55.6,95 Z"
+                />
+                <path
+                  class="dead-drip dead-drip--2"
+                  d="M126,70 C126,70 131,70 131,70 L130.2,110 C131.6,114 131.8,118.5 128.5,121 C125.2,118.5 125.4,114 126.8,110 Z"
+                />
+                <path
+                  class="dead-drip dead-drip--3"
+                  d="M162,70 C162,70 165.4,70 165.4,70 L164.8,89 C165.6,91.5 165.6,94.2 163.7,95.5 C161.8,94.2 161.8,91.5 162.6,89 Z"
+                />
+                <path
+                  class="dead-drip dead-drip--4"
+                  d="M225,70 C225,70 229.6,70 229.6,70 L228.9,104 C230.1,107.6 230.3,111.4 227.3,113.5 C224.3,111.4 224.5,107.6 225.7,104 Z"
+                />
+                <path
+                  class="dead-drip dead-drip--5"
+                  d="M298,70 C298,70 302.4,70 302.4,70 L301.8,98 C303.0,101.4 303.1,105.0 300.2,106.8 C297.3,105.0 297.4,101.4 298.6,98 Z"
+                />
+                <circle class="dead-drop dead-drop--1" cx="128.5" cy="118" r="2.2" />
+                <circle class="dead-drop dead-drop--2" cx="227.3" cy="111" r="1.9" />
+              </g>
+
+              <text
+                x="180"
+                y="74"
+                text-anchor="middle"
+                class="dead-svg-text"
+                fill="url(#dead-blood-grad)"
+                filter="url(#dead-edge-tex)"
+              >
+                DEAD
+              </text>
+            </svg>
+          </div>
+
+          <!-- 极简资源加载进度条 -->
+          <div id="asset-loader" class="asset-loader" aria-live="polite">
+            <div class="asset-loader__track">
+              <div id="asset-loader-fill" class="asset-loader__fill"></div>
+            </div>
+            <div id="asset-loader-text" class="asset-loader__text">资源加载中 · 0%</div>
+          </div>
+
+          <!-- 结算核心数据三栏（全中文标签 + 等宽数字） -->
+          <div id="overlay-summary" class="overlay-summary" hidden>
+            <div class="summary-metric summary-metric--score">
+              <span class="summary-label">本局得分</span>
+              <span id="summary-score" class="summary-value">0</span>
+              <span id="summary-record-badge" class="summary-record-badge" hidden>新纪录</span>
+              <span id="summary-best-ref" class="summary-best-ref">最高 0</span>
+            </div>
+            <div class="summary-divider"></div>
+            <div class="summary-metric">
+              <span class="summary-label">最高连击</span>
+              <span id="summary-combo" class="summary-value">0</span>
+            </div>
+            <div class="summary-divider"></div>
+            <div class="summary-metric">
+              <span class="summary-label">下坠深度</span>
+              <span id="summary-depth" class="summary-value">0m</span>
+            </div>
+          </div>
+
+          <!-- 精简沉浸式死因文案 -->
+          <div id="overlay-reason" class="overlay-reason" hidden></div>
+
+          <!-- 开场操作提示 -->
+          <div id="overlay-prompt" class="overlay-prompt">按空格 或 轻触屏幕 开始下坠</div>
+
+          <!-- 暂停操作按钮组 -->
+          <div id="pause-actions" class="pause-actions" hidden>
+            <button id="resume-button" class="pause-action-btn pause-action-btn--primary" type="button">
+              继续下坠
+            </button>
+            <button id="pause-restart-button" class="pause-action-btn" type="button">
+              重新开始
+            </button>
+          </div>
+
+          <!-- 死亡重开按钮（350ms 冷却防误触，暗红悬浮高亮 + 呼吸感提示） -->
+          <button id="retry-button" class="retry-button" type="button" hidden>
+            <span class="retry-button__label">重新穿刺</span>
+            <span id="retry-button-sub" class="retry-button__sub">空格 / 轻触</span>
+          </button>
+
+          <div id="overlay-controls" class="overlay-controls">
+            <span>A / D 旋转 · 按住空格 俯冲穿刺</span>
+            <span>左右滑动 旋转 · 按住俯冲</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右下角半透明「俯冲」触控区 -->
+      <button
+        id="dive-button"
+        class="dive-button"
+        type="button"
+        aria-label="按住触发 5 倍俯冲穿刺"
+      >
+        <span class="dive-button__ring"></span>
+        <span class="dive-button__label">俯冲</span>
+        <span class="dive-button__sub">5x</span>
+      </button>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
