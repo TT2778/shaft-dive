@@ -12,11 +12,21 @@ import {
   type PlayerCollisionState,
 } from '../core/collision';
 import { createSeededRandom } from '../core/random';
+import { DiverCharacter } from '../entities/DiverCharacter';
 import { ObstaclePool } from '../scene/ObstaclePool';
 import { ShaftPool } from '../scene/ShaftPool';
 import { AudioSystem } from '../systems/AudioSystem';
-import { HudController, type GamePhase, type HudSnapshot, type RecordStatus } from '../systems/HudController';
-import { InputController, type InputElements, type InputFrame } from '../systems/InputController';
+import {
+  HudController,
+  type GamePhase,
+  type HudSnapshot,
+  type RecordStatus,
+} from '../systems/HudController';
+import {
+  InputController,
+  type InputElements,
+  type InputFrame,
+} from '../systems/InputController';
 import { PostProcessingPipeline } from '../systems/PostProcessing';
 import { SpeedLinesOverlay } from '../systems/SpeedLinesOverlay';
 import {
@@ -40,11 +50,12 @@ import {
   NEAR_MISS_BONUS_SCORE,
   NORMAL_MULTIPLIER,
   PLAYER_HALF_DEPTH,
-  PLAYER_ORBIT_RADIUS,
   PLAYER_WORLD_ANGLE,
+  POST_SHATTER_GRACE_SECONDS,
   RESTART_LOCKOUT_SECONDS,
   ROTATION_STAGE_SECONDS,
   SOLID_ANGLE_MARGIN,
+  type SensitivityPreset,
 } from './config';
 
 export interface ShaftDiveDiagnostics {
@@ -59,7 +70,9 @@ export interface ShaftDiveDiagnostics {
   bestScore: number;
   runElapsed: number;
   isDiving: boolean;
+  postShatterGrace: number;
   rotationActive: boolean;
+  sensitivityPreset: SensitivityPreset;
   fov: number;
   pixelRatio: number;
   drawCalls: number;
@@ -88,9 +101,7 @@ function pseudoNoise(t: number, seed: number): number {
 }
 
 /**
- * 《SHAFT DIVE（深井穿刺）》主游戏控制器。
- * 集成建筑混凝土白灰 + 朱红警示线 + 发光琥珀脆板视觉定调、选择性 HDR Bloom（含移动端性能自保）、
- * 放射状速度线、45ms Hit-Stop、五声音阶连击与擦边险过反馈。
+ * 《深井穿刺（SHAFT DIVE）》主游戏控制器（第三人称跳伞/俯冲视角升级版）。
  */
 export class ShaftDiveGame {
   private readonly renderer: THREE.WebGLRenderer;
@@ -102,6 +113,7 @@ export class ShaftDiveGame {
   private readonly worldGroup = new THREE.Group();
   private readonly shaftPool: ShaftPool;
   private readonly obstaclePool: ObstaclePool;
+  private readonly diver: DiverCharacter;
   private readonly audio = new AudioSystem();
   private readonly hud: HudController;
   private readonly input: InputController;
@@ -114,7 +126,8 @@ export class ShaftDiveGame {
 
   private readonly inputFrame: InputFrame = {
     keyboardSteer: 0,
-    touchRotateDelta: 0,
+    pcSensitivityMultiplier: 1,
+    dragRotateDelta: 0,
     isDiving: false,
   };
   private readonly collisionState: PlayerCollisionState = {
@@ -148,9 +161,11 @@ export class ShaftDiveGame {
   private phase: GamePhase = 'ready';
   private rng: () => number = createSeededRandom(20261230);
   private runSeedCounter = 1;
+  private totalElapsed = 0;
   private playerZ = 0;
   private shaftAngle = 0;
   private angularVelocity = 0;
+  private instantAngularRate = 0;
   private cameraBank = 0;
   private diveBlend = 0;
   private currentSpeedRatio = 1;
@@ -165,6 +180,7 @@ export class ShaftDiveGame {
   private runElapsed = 0;
   private deathElapsed = 0;
   private deathReason = '';
+  private postShatterGrace = 0;
 
   // 手感系统（trauma 震动、FOV 冲击、45ms Hit-Stop）
   private trauma = 0;
@@ -172,7 +188,6 @@ export class ShaftDiveGame {
   private fovPunch = 0;
   private hitstopRemaining = 0;
 
-  // 主循环与帧率统计
   private rafId = 0;
   private lastFrameMs = 0;
   private smoothedFps = 60;
@@ -182,10 +197,7 @@ export class ShaftDiveGame {
   private readonly boundResize: () => void;
   private readonly boundFrame: (nowMs: number) => void;
 
-  constructor(
-    speedLinesCanvas: HTMLCanvasElement,
-    inputElements: InputElements,
-  ) {
+  constructor(speedLinesCanvas: HTMLCanvasElement, inputElements: InputElements) {
     this.renderer = new THREE.WebGLRenderer({
       canvas: inputElements.canvas,
       antialias: true,
@@ -195,33 +207,38 @@ export class ShaftDiveGame {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.02;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b0e14);
-    this.scene.fog = new THREE.FogExp2(0x0b0e14, 0.0086);
-    this.scene.environmentIntensity = 0.85;
+    // 柔化深井远端背景与雾效，避免井底中心过亮糊住刚生成的障碍物轮廓
+    this.scene.background = new THREE.Color(0x090c12);
+    this.scene.fog = new THREE.FogExp2(0x090c12, 0.0094);
+    this.scene.environmentIntensity = 0.72;
 
     this.camera = new THREE.PerspectiveCamera(BASE_CAMERA_FOV, 1, 0.25, 220);
 
-    // 建筑极简照明：高对比冷白底光 + 随身主点光 + 琥珀俯冲光
-    const hemi = new THREE.HemisphereLight(0xe4ecfa, 0x1a202c, 0.58);
+    // 克制建筑照明：突出近景混凝土立体感与角色剪影，不在井心形成刺眼光团
+    const hemi = new THREE.HemisphereLight(0xdce6f5, 0x161b24, 0.56);
     this.scene.add(hemi);
 
-    const dirLight = new THREE.DirectionalLight(0xf6f8fc, 0.78);
+    const dirLight = new THREE.DirectionalLight(0xf2f6fc, 0.72);
     dirLight.position.set(2, 6, 12);
     this.scene.add(dirLight);
 
-    this.playerLight = new THREE.PointLight(0xeef2f7, 40, 86, 1.35);
+    this.playerLight = new THREE.PointLight(0xeef3fa, 30, 62, 1.55);
     this.scene.add(this.playerLight);
 
-    this.diveLight = new THREE.PointLight(COLOR_AMBER, 0, 74, 1.38);
+    this.diveLight = new THREE.PointLight(COLOR_AMBER, 0, 56, 1.6);
     this.scene.add(this.diveLight);
 
     this.shaftPool = new ShaftPool();
     this.obstaclePool = new ObstaclePool();
     this.worldGroup.add(this.shaftPool.group, this.obstaclePool.group);
     this.scene.add(this.worldGroup);
+
+    // 第三人称多关节机能角色（固定在 6 点钟世界方位，作为视觉锚点）
+    this.diver = new DiverCharacter();
+    this.scene.add(this.diver.group);
 
     this.postProcessing = new PostProcessingPipeline(
       this.renderer,
@@ -230,7 +247,7 @@ export class ShaftDiveGame {
     );
     this.speedLines = new SpeedLinesOverlay(speedLinesCanvas);
 
-    this.hud = new HudController();
+    this.hud = new HudController(inputElements.sensitivityButtons);
     this.bestScore = this.hud.loadBestScore();
 
     this.input = new InputController(inputElements, {
@@ -239,6 +256,9 @@ export class ShaftDiveGame {
       onPauseToggle: () => this.togglePause(),
       onResumeAction: () => this.resumeFromPause(),
       onRestartAction: () => this.startRun(true),
+      onSensitivityChange: (preset) => {
+        this.hud.setSensitivityUI(preset);
+      },
     });
 
     this.boundResize = this.handleResize.bind(this);
@@ -326,6 +346,7 @@ export class ShaftDiveGame {
     this.playerZ = 0;
     this.shaftAngle = 0;
     this.angularVelocity = 0;
+    this.instantAngularRate = 0;
     this.cameraBank = 0;
     this.diveBlend = 0;
     this.currentSpeedRatio = 1;
@@ -339,6 +360,7 @@ export class ShaftDiveGame {
     this.runElapsed = 0;
     this.deathElapsed = 0;
     this.deathReason = '';
+    this.postShatterGrace = 0;
     this.trauma = 0;
     this.fovPunch = 0;
     this.hitstopRemaining = 0;
@@ -346,6 +368,7 @@ export class ShaftDiveGame {
     this.worldGroup.rotation.z = 0;
     this.shaftPool.reset(0);
     this.obstaclePool.reset(this.rng);
+    this.diver.reset(0);
     this.audio.setDiveMetrics(0, 1);
     this.speedLines.update(0, 0, 1);
     this.syncCamera(0);
@@ -398,27 +421,37 @@ export class ShaftDiveGame {
   }
 
   private step(realDelta: number): void {
+    this.totalElapsed += realDelta;
     const input = this.input.sample(this.inputFrame);
     let gameplayDelta = realDelta;
 
-    // 45ms Hit-Stop 仅缩放玩法步长，渲染、碎片与相机反馈保持 60FPS 流畅
     if (this.hitstopRemaining > 0) {
       this.hitstopRemaining = Math.max(0, this.hitstopRemaining - realDelta);
       gameplayDelta = realDelta * 0.06;
     }
 
     if (this.phase === 'ready') {
-      this.playerZ -= 9 * realDelta;
-      this.shaftAngle = normalizeAngle(this.shaftAngle + 0.14 * realDelta);
+      // 开场待机：角色以跳伞平展姿态随深井缓速漂移，直接展示第三人称剪影与构图
+      this.playerZ -= 8.5 * realDelta;
+      this.shaftAngle = normalizeAngle(this.shaftAngle + 0.12 * realDelta);
       this.worldGroup.rotation.z = this.shaftAngle;
       this.shaftPool.update(this.playerZ, 0);
       this.obstaclePool.update(0, realDelta, this.playerZ, 0, this.rng);
+      this.obstaclePool.updateTargetHighlight(this.playerZ, this.shaftAngle, false, this.totalElapsed);
+      this.diver.update(realDelta, this.totalElapsed, this.playerZ, false, 0, 0);
       this.speedLines.update(realDelta, 0, 1);
     } else if (this.phase === 'playing') {
       this.updatePlaying(gameplayDelta, realDelta, input);
+      this.diver.update(
+        realDelta,
+        this.totalElapsed,
+        this.playerZ,
+        input.isDiving,
+        this.instantAngularRate,
+        this.postShatterGrace,
+      );
       this.speedLines.update(realDelta, this.diveBlend, this.currentSpeedRatio);
     } else if (this.phase === 'paused') {
-      // 暂停状态冻结模拟与碎片，仅保持静止画面渲染
       this.audio.setDiveMetrics(0, 1);
       this.speedLines.update(0, 0, 1);
     } else {
@@ -426,12 +459,13 @@ export class ShaftDiveGame {
       this.diveBlend = THREE.MathUtils.lerp(this.diveBlend, 0, Math.min(1, realDelta * 10));
       this.audio.setDiveMetrics(0, 1);
       this.obstaclePool.update(0, realDelta, this.playerZ, this.runElapsed, this.rng);
+      this.diver.update(realDelta, this.totalElapsed, this.playerZ, false, 0, 0);
       this.shaftPool.setDiveIntensity(this.diveBlend);
       this.speedLines.update(realDelta, this.diveBlend, 1);
     }
 
     this.syncCamera(realDelta);
-    this.syncHud(realDelta, this.phase === 'playing' && input.isDiving);
+    this.syncHud(this.phase === 'playing' && input.isDiving);
   }
 
   private updatePlaying(
@@ -441,18 +475,23 @@ export class ShaftDiveGame {
   ): void {
     this.runElapsed += gameplayDelta;
 
-    // 1. 俯冲平滑过渡（低延迟响应）
+    if (this.postShatterGrace > 0) {
+      this.postShatterGrace = Math.max(0, this.postShatterGrace - realDelta);
+    }
+
+    // 1. 俯冲平滑过渡（0.12s 急速进入状态）
     const diveTarget = input.isDiving ? 1 : 0;
     this.diveBlend = THREE.MathUtils.lerp(
       this.diveBlend,
       diveTarget,
-      1 - Math.exp(-realDelta * 15),
+      1 - Math.exp(-realDelta / 0.042),
     );
 
-    // 2. 深井旋转
+    // 2. 深井旋转：PC 高起步加速度 + 强松手阻尼 + 触屏/鼠标短边归一化直接映射
+    const maxKeyboardVel = KEYBOARD_MAX_TURN_SPEED * input.pcSensitivityMultiplier;
     if (input.keyboardSteer !== 0) {
-      const targetVel = -input.keyboardSteer * KEYBOARD_MAX_TURN_SPEED;
-      const stepVel = KEYBOARD_TURN_ACCEL * gameplayDelta;
+      const targetVel = -input.keyboardSteer * maxKeyboardVel;
+      const stepVel = KEYBOARD_TURN_ACCEL * input.pcSensitivityMultiplier * gameplayDelta;
       if (this.angularVelocity < targetVel) {
         this.angularVelocity = Math.min(targetVel, this.angularVelocity + stepVel);
       } else {
@@ -460,26 +499,28 @@ export class ShaftDiveGame {
       }
     } else {
       this.angularVelocity *= Math.exp(-KEYBOARD_TURN_DECAY * gameplayDelta);
-      if (Math.abs(this.angularVelocity) < 0.002) {
+      if (Math.abs(this.angularVelocity) < 0.004) {
         this.angularVelocity = 0;
       }
     }
 
-    const totalDeltaAngle = this.angularVelocity * gameplayDelta + input.touchRotateDelta;
+    const totalDeltaAngle = this.angularVelocity * gameplayDelta + input.dragRotateDelta;
     this.shaftAngle = normalizeAngle(this.shaftAngle + totalDeltaAngle);
     this.worldGroup.rotation.z = this.shaftAngle;
 
-    const instantAngularRate =
+    this.instantAngularRate =
       gameplayDelta > 0.0001 ? totalDeltaAngle / gameplayDelta : 0;
-    const targetBank = THREE.MathUtils.clamp(-instantAngularRate * 0.045, -0.14, 0.14);
+
+    // 第三人称轻微镜头跟倾，把更鲜明的 ±20° 空气压弯留给 3D 角色本身
+    const targetBank = THREE.MathUtils.clamp(-this.instantAngularRate * 0.024, -0.08, 0.08);
     this.cameraBank = THREE.MathUtils.lerp(
       this.cameraBank,
       targetBank,
-      1 - Math.exp(-realDelta * 12),
+      1 - Math.exp(-realDelta * 14),
     );
 
     // 3. 沿 -Z 轴持续下坠 + 动态低频风声升调
-    const speedRamp = Math.min(MAX_BONUS_FALL_SPEED, this.runElapsed * 0.28);
+    const speedRamp = Math.min(MAX_BONUS_FALL_SPEED, this.runElapsed * 0.26);
     const baseSpeed = BASE_FALL_SPEED + speedRamp;
     const speedMult = 1 + (DIVE_SPEED_MULTIPLIER - 1) * this.diveBlend;
     const fallSpeed = baseSpeed * speedMult;
@@ -491,11 +532,17 @@ export class ShaftDiveGame {
     const currZ = prevZ - dz;
     this.playerZ = currZ;
 
-    // 4. 更新对象池
+    // 4. 更新对象池与俯冲正前方琥珀脆板脉冲高亮
     this.shaftPool.update(currZ, this.diveBlend);
     this.obstaclePool.update(gameplayDelta, realDelta, currZ, this.runElapsed, this.rng);
+    this.obstaclePool.updateTargetHighlight(
+      currZ,
+      this.shaftAngle,
+      input.isDiving,
+      this.totalElapsed,
+    );
 
-    // 5. 纯数学碰撞与擦边险过判定（src/core/collision.ts）
+    // 5. 纯数学碰撞与擦边险过判定（含 160ms 撞碎后无敌容错保护）
     this.collisionState.prevZ = prevZ;
     this.collisionState.currZ = currZ;
     this.collisionState.shaftAngle = this.shaftAngle;
@@ -511,17 +558,20 @@ export class ShaftDiveGame {
 
       const result = evaluateRingCollision(this.collisionState, ring.collider);
       if (result.outcome === 'crash_solid') {
-        this.triggerDeath('死因 · 撞击实体墙');
-        return;
-      }
-      if (result.outcome === 'crash_amber') {
-        this.triggerDeath('死因 · 未俯冲撞击琥珀脆板');
-        return;
-      }
-      if (result.outcome === 'shatter_amber') {
+        if (this.postShatterGrace <= 0) {
+          this.triggerDeath('死因 · 撞击实体墙');
+          return;
+        }
+      } else if (result.outcome === 'crash_amber') {
+        if (this.postShatterGrace <= 0) {
+          this.triggerDeath('死因 · 未俯冲撞击琥珀脆板');
+          return;
+        }
+      } else if (result.outcome === 'shatter_amber') {
         this.obstaclePool.shatterSector(ring, result.sectorIndex, this.shaftAngle, this.rng);
         this.combo += 1;
         this.comboDecayTimer = COMBO_DECAY_SECONDS;
+        this.postShatterGrace = POST_SHATTER_GRACE_SECONDS;
         if (this.combo > this.maxCombo) {
           this.maxCombo = this.combo;
         }
@@ -529,15 +579,14 @@ export class ShaftDiveGame {
         const bonus = Math.round(AMBER_SHATTER_BASE_SCORE * DIVE_MULTIPLIER * comboScale);
         this.score += bonus;
 
-        // 45ms Hit-Stop + 轻微相机抖动 + FOV 冲击 + 五声音阶连击音效
         this.hitstopRemaining = HITSTOP_SHATTER_SECONDS;
-        this.fovPunch = Math.min(8, this.fovPunch + 4.8);
-        this.trauma = Math.min(1, this.trauma + 0.34);
+        this.fovPunch = Math.min(7, this.fovPunch + 3.8);
+        this.trauma = Math.min(1, this.trauma + 0.3);
+        this.diver.triggerShatterPulse();
         this.audio.playShatter(this.combo);
         this.hud.triggerShatterFeedback(bonus, this.combo);
       }
 
-      // 刚刚安全穿过障碍层切片后：检测擦边险过（Near Miss）与连击维持
       if (!ring.passed && currZ < ring.collider.z - ring.collider.halfThickness - 0.15) {
         ring.passed = true;
 
@@ -549,7 +598,7 @@ export class ShaftDiveGame {
         if (evaluateNearMiss(passAngle, ring.collider, NEAR_MISS_ANGLE_RAD)) {
           this.nearMissCount += 1;
           this.score += NEAR_MISS_BONUS_SCORE;
-          this.trauma = Math.min(1, this.trauma + 0.14);
+          this.trauma = Math.min(1, this.trauma + 0.12);
           this.audio.playNearMiss();
           this.hud.triggerNearMissFeedback(NEAR_MISS_BONUS_SCORE);
         }
@@ -561,7 +610,6 @@ export class ShaftDiveGame {
       }
     }
 
-    // 5.5 连击衰减计时条（超时未继续破板则自动清零）
     if (this.combo > 0) {
       this.comboDecayTimer -= gameplayDelta;
       if (this.comboDecayTimer <= 0) {
@@ -570,7 +618,6 @@ export class ShaftDiveGame {
       }
     }
 
-    // 6. 持续下坠计分（俯冲时 5x 倍率）与最高分实时持久化
     this.score += dz * BASE_DEPTH_SCORE_RATE * multiplier;
     if (this.score > this.bestScore) {
       this.bestScore = this.score;
@@ -582,8 +629,9 @@ export class ShaftDiveGame {
     this.phase = 'dead';
     this.deathElapsed = 0;
     this.deathReason = reason;
-    this.trauma = Math.min(1, this.trauma + 0.78);
-    this.fovPunch = Math.min(9, this.fovPunch + 4);
+    this.trauma = Math.min(1, this.trauma + 0.72);
+    this.fovPunch = Math.min(8, this.fovPunch + 3.5);
+    this.diver.triggerDeathShatter(this.rng);
     this.audio.playCrash();
 
     const finalScore = Math.floor(this.score);
@@ -596,9 +644,14 @@ export class ShaftDiveGame {
     this.hud.triggerCrashFeedback();
   }
 
+  /**
+   * 第三人称防遮挡镜头：
+   * 相机位于角色后上方偏井心一侧向下俯视，完整展示角色背部与四肢动作（占屏高 ~13%），
+   * 同时清晰预读前方 2–3 层障碍物；俯冲时轻微拉近距离并平滑拉宽 FOV。
+   */
   private syncCamera(realDelta: number): void {
     this.shakeClock += realDelta;
-    this.trauma = Math.max(0, this.trauma - 1.75 * realDelta);
+    this.trauma = Math.max(0, this.trauma - 1.8 * realDelta);
     this.fovPunch *= Math.exp(-realDelta / 0.16);
     if (this.fovPunch < 0.01) {
       this.fovPunch = 0;
@@ -606,22 +659,26 @@ export class ShaftDiveGame {
 
     const shake = this.trauma * this.trauma;
     const freq = this.shakeClock * 34;
-    const shakeX = 0.4 * shake * pseudoNoise(freq, 1);
-    const shakeY = 0.4 * shake * pseudoNoise(freq, 2);
-    const shakeRoll = 0.075 * shake * pseudoNoise(freq, 3);
+    const shakeX = 0.36 * shake * pseudoNoise(freq, 1);
+    const shakeY = 0.36 * shake * pseudoNoise(freq, 2);
+    const shakeRoll = 0.065 * shake * pseudoNoise(freq, 3);
 
-    this.camera.position.set(shakeX, -PLAYER_ORBIT_RADIUS + shakeY, this.playerZ);
-    this.camera.lookAt(0, -PLAYER_ORBIT_RADIUS * 0.42, this.playerZ - 32);
+    const camBackOffset = 5.75 - this.diveBlend * 0.72;
+    const camY = -1.78 - this.diveBlend * 0.12;
+
+    this.camera.position.set(shakeX, camY + shakeY, this.playerZ + camBackOffset);
+    this.camera.lookAt(0, -2.56, this.playerZ - 26);
     this.camera.rotation.z += this.cameraBank + shakeRoll;
 
     this.updateCameraProjection();
 
-    this.playerLight.position.set(0, -1.2, this.playerZ - 4);
-    this.diveLight.position.set(0, -PLAYER_ORBIT_RADIUS * 0.7, this.playerZ - 7);
-    this.diveLight.intensity = this.diveBlend * 52;
+    // 主光略领先于角色，照亮前方 1–2 层混凝土立体块面，避免井底深处形成刺眼光团
+    this.playerLight.position.set(0, -1.6, this.playerZ - 5);
+    this.diveLight.position.set(0, -2.8, this.playerZ - 6);
+    this.diveLight.intensity = this.diveBlend * 22;
   }
 
-  private syncHud(realDelta: number, isDiving: boolean): void {
+  private syncHud(isDiving: boolean): void {
     const intScore = Math.floor(this.score);
     let recordStatus: RecordStatus = 'none';
     if (this.phase === 'playing' && this.runStartBestScore > 0) {
@@ -650,7 +707,7 @@ export class ShaftDiveGame {
       this.phase === 'dead' && this.deathElapsed >= RESTART_LOCKOUT_SECONDS;
     this.hudSnapshot.deathReason = this.deathReason;
 
-    this.hud.sync(this.hudSnapshot, realDelta);
+    this.hud.sync(this.hudSnapshot);
   }
 
   private exposeDiagnostics(): void {
@@ -666,7 +723,9 @@ export class ShaftDiveGame {
       bestScore: this.bestScore,
       runElapsed: 0,
       isDiving: false,
+      postShatterGrace: 0,
       rotationActive: false,
+      sensitivityPreset: this.input.getActiveSensitivity(),
       fov: this.camera.fov,
       pixelRatio: this.renderer.getPixelRatio(),
       drawCalls: 0,
@@ -704,7 +763,9 @@ export class ShaftDiveGame {
     diag.bestScore = Math.floor(this.bestScore);
     diag.runElapsed = Number(this.runElapsed.toFixed(2));
     diag.isDiving = this.hudSnapshot.isDiving;
+    diag.postShatterGrace = Number(this.postShatterGrace.toFixed(3));
     diag.rotationActive = this.hudSnapshot.rotationActive;
+    diag.sensitivityPreset = this.input.getActiveSensitivity();
     diag.fov = Number(this.camera.fov.toFixed(1));
     diag.pixelRatio = this.renderer.getPixelRatio();
     diag.drawCalls = this.renderer.info.render.calls;
@@ -724,6 +785,7 @@ export class ShaftDiveGame {
     window.removeEventListener('orientationchange', this.boundResize);
     this.input.dispose();
     this.audio.dispose();
+    this.diver.dispose();
     this.shaftPool.dispose();
     this.obstaclePool.dispose();
     this.postProcessing.dispose();

@@ -6,12 +6,12 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0b0e14" />
+    <meta name="theme-color" content="#090c12" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>深井穿刺 — SHAFT DIVE</title>
     <!-- 本地托管 Space Grotesk 与 JetBrains Mono 等宽数字字体 -->
     <link rel="stylesheet" href="./assets/fonts.css" />
-    <!-- 中文极简无衬线字体 Noto Sans SC（按字形分片按需加载） -->
+    <!-- 中文极简无衬线字体 Noto Sans SC -->
     <link
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@500;700&display=swap"
@@ -20,12 +20,11 @@
   <body>
     <div id="app" data-phase="ready">
       <canvas id="game-canvas" aria-label="深井穿刺游戏画布"></canvas>
-      <!-- 俯冲极简放射状速度线叠加层 -->
+      <!-- 俯冲外围琥珀速度线与轻微暗角收缩层 -->
       <canvas id="speed-lines-canvas" class="speed-lines-canvas" aria-hidden="true"></canvas>
 
-      <!-- 去框化极简机能风 HUD（无厚重底框与竖分割线） -->
+      <!-- 去框化极简机能风 HUD（死亡结算态自动淡出隐藏，避免重复显示） -->
       <header id="hud" class="hud" aria-live="polite">
-        <!-- 左上主视觉：得分 + 动态情境区（倍率 / 连击衰减条） -->
         <div class="hud-left">
           <span class="hud-corner hud-corner--tl" aria-hidden="true"></span>
           <div class="hud-score-block">
@@ -47,7 +46,6 @@
           </div>
         </div>
 
-        <!-- 右上弱化参考：最高分 / 新纪录提示 + 深度微刻度 + 极简暂停标 -->
         <div class="hud-right">
           <span class="hud-corner hud-corner--tr" aria-hidden="true"></span>
           <div class="hud-meta-stack">
@@ -77,20 +75,15 @@
         </div>
       </header>
 
-      <!-- 25s 自转阶段提示与击碎反馈 -->
+      <!-- 25s 自转阶段标记 -->
       <div id="status-strip" class="status-strip" aria-hidden="true">
         <span id="kinetic-badge" class="kinetic-badge" hidden>自转阶段开启</span>
-        <span id="event-toast" class="event-toast"></span>
       </div>
 
-      <!-- 擦边险过极简浮字 -->
-      <div id="near-miss-callout" class="near-miss-callout" aria-hidden="true">+50 险过</div>
-
-      <!-- 底部中心玩家方位准星 -->
-      <div id="reticle" class="reticle" aria-hidden="true">
-        <div class="reticle-wing reticle-wing--l"></div>
-        <div class="reticle-core"></div>
-        <div class="reticle-wing reticle-wing--r"></div>
+      <!-- 位于 3D 角色正上方的视线焦点内跳字（脆板穿刺 / 擦边险过） -->
+      <div class="diver-popups" aria-hidden="true">
+        <div id="shatter-callout" class="shatter-callout">+1,250 脆板穿刺</div>
+        <div id="near-miss-callout" class="near-miss-callout">+50 擦边</div>
       </div>
 
       <!-- 瞬时冲击闪屏层 -->
@@ -102,11 +95,11 @@
       <!-- 开场 / 暂停 / 死亡居中覆盖层 -->
       <div id="overlay" class="overlay" data-state="ready">
         <div id="overlay-card" class="overlay-inner">
-          <!-- 开场专属头部（全中文机能排版） -->
+          <!-- 开场专属头部 -->
           <div id="ready-hero" class="ready-hero">
             <div class="overlay-kicker">十二面深井 · 极速坠落</div>
             <h1 class="overlay-title">深井穿刺</h1>
-            <div class="overlay-subtitle">突破琥珀脆板 · 切入极速穿刺</div>
+            <div class="overlay-subtitle">第三人称俯冲穿刺 · 击碎琥珀琉璃</div>
           </div>
 
           <!-- 暂停专属头部 -->
@@ -209,7 +202,7 @@
             <div id="asset-loader-text" class="asset-loader__text">资源加载中 · 0%</div>
           </div>
 
-          <!-- 结算核心数据三栏（全中文标签 + 等宽数字） -->
+          <!-- 结算核心数据三栏 -->
           <div id="overlay-summary" class="overlay-summary" hidden>
             <div class="summary-metric summary-metric--score">
               <span class="summary-label">本局得分</span>
@@ -232,8 +225,21 @@
           <!-- 精简沉浸式死因文案 -->
           <div id="overlay-reason" class="overlay-reason" hidden></div>
 
-          <!-- 开场操作提示 -->
-          <div id="overlay-prompt" class="overlay-prompt">按空格 或 轻触屏幕 开始下坠</div>
+          <!-- 开场主按钮「进入深井」 -->
+          <button id="start-button" class="start-button" type="button">
+            <span class="start-button__label">进入深井</span>
+            <span class="start-button__sub">按空格 / 轻触</span>
+          </button>
+
+          <!-- 极简 3 档旋转灵敏度开关（PC 与触屏分别持久化） -->
+          <div id="sensitivity-row" class="sensitivity-row" role="group" aria-label="旋转灵敏度">
+            <span class="sens-label">灵敏度</span>
+            <div class="sens-pills">
+              <button class="sens-btn" type="button" data-sens="low" aria-pressed="false">低</button>
+              <button class="sens-btn is-active" type="button" data-sens="medium" aria-pressed="true">中</button>
+              <button class="sens-btn" type="button" data-sens="high" aria-pressed="false">高</button>
+            </div>
+          </div>
 
           <!-- 暂停操作按钮组 -->
           <div id="pause-actions" class="pause-actions" hidden>
@@ -258,7 +264,7 @@
         </div>
       </div>
 
-      <!-- 右下角半透明「俯冲」触控区 -->
+      <!-- 右下角半透明「俯冲」触控区（与 6 点钟角色错开，不遮挡视野） -->
       <button
         id="dive-button"
         class="dive-button"

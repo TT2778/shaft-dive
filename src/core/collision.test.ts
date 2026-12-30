@@ -12,6 +12,12 @@ import {
   type ObstacleRingCollider,
   type PlayerCollisionState,
 } from './collision';
+import {
+  clampNextPassSlot,
+  computeBufferedRingSpacing,
+  computeMaxReachableSlotDelta,
+  minimalSlotAngleDiff,
+} from './levelMath';
 
 const DEG = Math.PI / 180;
 
@@ -235,6 +241,24 @@ describe('collision math module', () => {
       expect(evaluateNearMiss(295 * DEG, ring, threshold)).toBe(false);
       // 位于实体墙内部 230° -> 不触发 Near Miss
       expect(evaluateNearMiss(230 * DEG, ring, threshold)).toBe(false);
+    });
+  });
+
+  describe('level reachability & amber buffer spacing', () => {
+    it('高速俯冲角度可达性约束严格小于 60% 最大角速度可转范围', () => {
+      const slotAngle = TWO_PI / 12; // 30°
+      // 间距 24、俯冲速度 72、最大角速度 3.6 rad/s => 穿过时间 0.333s => 60% 可转 0.72 rad (~41°) => 最多偏移 1 槽位
+      const maxSlots = computeMaxReachableSlotDelta(24, 72, 3.6, slotAngle, 0.6);
+      expect(maxSlots).toBe(1);
+
+      const nextSlot = clampNextPassSlot(11, 4, maxSlots, 12);
+      expect(nextSlot).toBe(0);
+      expect(minimalSlotAngleDiff(11, nextSlot, 12)).toBeLessThanOrEqual(slotAngle + 1e-9);
+    });
+
+    it('琥珀层之后自动拉长至 1.35 倍缓冲间距', () => {
+      expect(computeBufferedRingSpacing(20, false)).toBe(20);
+      expect(computeBufferedRingSpacing(20, true, 1.35)).toBeCloseTo(27, 8);
     });
   });
 });

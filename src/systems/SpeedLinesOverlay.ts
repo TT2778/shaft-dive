@@ -12,11 +12,12 @@ interface SpeedRay {
   isAmber: boolean;
 }
 
-const RAY_COUNT = 44;
+const RAY_COUNT = 48;
 
 /**
- * 极简屏幕边缘放射状速度线层（零 GC 2D Canvas 叠加）。
- * 仅在按住 DIVE 俯冲时按 diveBlend 平滑淡入，线条仅分布于画面外缘，完全不遮挡深井中心视野。
+ * 俯冲外围速度反馈叠加层（零 GC 2D Canvas）：
+ * 1. 屏幕四周清晰克制的琥珀色放射状速度线（严格保留中心 3D 深井与角色视线无遮挡）；
+ * 2. 俯冲时轻微收缩的边缘暗角（Peripheral Vignette），无需抬头看字即可直观感知极速状态。
  */
 export class SpeedLinesOverlay {
   private readonly canvas: HTMLCanvasElement;
@@ -32,7 +33,6 @@ export class SpeedLinesOverlay {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: true });
 
-    // 确定性预分配全部放射射线，全程零运行时分配
     let seed = 918273;
     const rand = (): number => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -47,11 +47,11 @@ export class SpeedLinesOverlay {
         cos: Math.cos(angle),
         sin: Math.sin(angle),
         phase: rand(),
-        speed: 1.5 + rand() * 1.4,
-        innerFrac: 0.44 + rand() * 0.16,
+        speed: 1.6 + rand() * 1.5,
+        innerFrac: 0.48 + rand() * 0.16,
         lengthFrac: 0.18 + rand() * 0.24,
-        width: 0.9 + rand() * 1.15,
-        isAmber: rand() < 0.38,
+        width: 1.0 + rand() * 1.25,
+        isAmber: rand() < 0.72, // 以清晰克制的琥珀色为主，混入少量冷白高光线
       });
     }
   }
@@ -84,30 +84,39 @@ export class SpeedLinesOverlay {
     ctx.clearRect(0, 0, this.width, this.height);
 
     const cx = this.width * 0.5;
-    const cy = this.height * 0.52;
+    const cy = this.height * 0.5;
     const maxRadius = Math.hypot(cx, cy) * 1.06;
-    const advance = realDelta * (1.2 + diveBlend * 2.1) * Math.max(0.8, speedRatio);
 
+    // 1. 轻微边缘暗角收缩（聚焦隧道中心视线）
+    const innerHole = maxRadius * (0.58 - diveBlend * 0.1);
+    const vig = ctx.createRadialGradient(cx, cy, innerHole, cx, cy, maxRadius);
+    vig.addColorStop(0, 'rgba(8, 10, 14, 0)');
+    vig.addColorStop(0.76, `rgba(14, 10, 8, ${(diveBlend * 0.22).toFixed(3)})`);
+    vig.addColorStop(1, `rgba(28, 14, 4, ${(diveBlend * 0.42).toFixed(3)})`);
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    // 2. 放射状琥珀速度线
+    const advance = realDelta * (1.35 + diveBlend * 2.2) * Math.max(0.8, speedRatio);
     ctx.lineCap = 'round';
 
     for (let i = 0; i < this.rays.length; i += 1) {
       const ray = this.rays[i];
       ray.phase = (ray.phase + advance * ray.speed) % 1;
 
-      const startNorm = ray.innerFrac + ray.phase * 0.42;
-      const endNorm = startNorm + ray.lengthFrac * (0.7 + diveBlend * 0.65);
+      const startNorm = ray.innerFrac + ray.phase * 0.4;
+      const endNorm = startNorm + ray.lengthFrac * (0.72 + diveBlend * 0.65);
 
       const r0 = startNorm * maxRadius;
       const r1 = endNorm * maxRadius;
 
-      // 射线在中段最亮，两端平滑衰减
       const lifeFade = Math.sin(ray.phase * Math.PI);
-      const alpha = diveBlend * (0.18 + lifeFade * 0.42);
+      const alpha = diveBlend * (0.2 + lifeFade * 0.44);
       if (alpha <= 0.01) continue;
 
       ctx.strokeStyle = ray.isAmber
         ? `rgba(255, 159, 28, ${alpha.toFixed(3)})`
-        : `rgba(236, 239, 243, ${(alpha * 0.72).toFixed(3)})`;
+        : `rgba(236, 239, 243, ${(alpha * 0.65).toFixed(3)})`;
       ctx.lineWidth = ray.width;
 
       ctx.beginPath();

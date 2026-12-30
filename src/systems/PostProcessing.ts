@@ -7,10 +7,9 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 /**
  * 选择性 HDR Bloom 后处理管线 + 移动端性能自适应降级守卫。
  *
- * - 使用显式 HalfFloatType RenderTarget 保留 HDR > 1.0 亮度值，配合 threshold = 1.08
- *   确保仅发光琥珀脆板（#FF9F1C）与朱红边缘警示线（#E63946）泛光，建筑白灰混凝土保持干净锐利。
- * - 实时监控帧耗时：当移动端或低配 GPU 持续低于 46 FPS 达到 1.5 秒时，自动关闭后处理并切换回
- *   直出渲染，优先保证 60FPS 街机操控流畅度。
+ * - 调低 Bloom 强度（0.24）并抬高亮度阈值（1.28），彻底避免靠近或连撞琥珀脆板时
+ *   出现全屏亮黄/纯白过曝，仅让锐利警示描边与角色背脊能量条呈现克制发光。
+ * - 实时监控帧耗时：持续低于 46 FPS 达 1.5 秒自动关闭后处理保 60FPS。
  */
 export class PostProcessingPipeline {
   private readonly renderer: THREE.WebGLRenderer;
@@ -43,7 +42,6 @@ export class PostProcessingPipeline {
     const width = Math.max(1, window.innerWidth);
     const height = Math.max(1, window.innerHeight);
 
-    // 桌面端开启 4x MSAA HalfFloatTarget，移动端关闭 MSAA 降低带宽开销
     this.renderTarget = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.HalfFloatType,
       samples: !isCoarseMobile && renderer.capabilities.isWebGL2 ? 4 : 0,
@@ -56,9 +54,9 @@ export class PostProcessingPipeline {
     const renderPass = new RenderPass(scene, camera);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.42, // 克制高级的泛光强度
-      0.28, // 紧凑精致的泛光半径
-      1.08, // 高阈值：仅 HDR > 1.08 的琥珀脆板与朱红警示线泛光，混凝土保持锐利
+      0.24, // 克制防过曝强度
+      0.22, // 紧凑锐利泛光半径
+      1.28, // 高阈值：仅 HDR 警示线、脉冲琥珀描边与角色能量条泛光
     );
     const outputPass = new OutputPass();
 
@@ -75,7 +73,6 @@ export class PostProcessingPipeline {
     this.bloomPass.resolution.set(w, h);
   }
 
-  /** 执行单帧渲染，并在帧率吃紧时自动降级后处理保 60FPS。 */
   public render(realDelta: number, monitorPerformance: boolean): void {
     if (this.enabled) {
       this.composer.render();

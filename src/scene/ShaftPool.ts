@@ -9,9 +9,6 @@ import {
   SLOT_ANGLE,
 } from '../game/config';
 
-/**
- * 创建与十二边形离散槽位完全对齐的深井内壁 BufferGeometry（含无拉伸建筑 UV）。
- */
 function createPolygonWallGeometry(
   radius: number,
   length: number,
@@ -53,12 +50,7 @@ function createPolygonWallGeometry(
 
     const u0 = (i % 2) * uvScaleU;
     const u1 = u0 + uvScaleU;
-    uvs.push(
-      u0, 0,
-      u1, 0,
-      u1, uvScaleV,
-      u0, uvScaleV,
-    );
+    uvs.push(u0, 0, u1, 0, u1, uvScaleV, u0, uvScaleV);
 
     indices.push(
       baseVertex, baseVertex + 2, baseVertex + 1,
@@ -74,9 +66,6 @@ function createPolygonWallGeometry(
   return geometry;
 }
 
-/**
- * 创建单段深井的极简结构线框（接缝十二边形肋环 + 12 条纵向导轨线）。
- */
 function createShaftRibsGeometry(
   radius: number,
   length: number,
@@ -105,8 +94,7 @@ function createShaftRibsGeometry(
 
 /**
  * 十二边形建筑混凝土深井对象池。
- * 采用建筑冷灰混凝土交替壁面，保持漫反射低于 Bloom 阈值（确保不泛白过曝），
- * 仅在 DIVE 俯冲时让结构肋线平滑过渡至琥珀金（#FF9F1C）。
+ * 采用三阶明暗灰阶交替井段（深炭灰 / 建筑中灰 / 浅岩灰），显著增强高速下坠时的空间纵深与速度节奏。
  */
 export class ShaftPool {
   public readonly group = new THREE.Group();
@@ -114,15 +102,14 @@ export class ShaftPool {
   private readonly segments: THREE.Group[] = [];
   private readonly wallGeometry: THREE.BufferGeometry;
   private readonly ribGeometry: THREE.BufferGeometry;
-  private readonly darkWallMaterial: THREE.MeshStandardMaterial;
-  private readonly lightWallMaterial: THREE.MeshStandardMaterial;
+  private readonly wallMaterials: THREE.MeshStandardMaterial[];
   private readonly ribMaterial: THREE.LineBasicMaterial;
   private readonly accentRibMaterial: THREE.LineBasicMaterial;
 
-  private readonly baseRibColor = new THREE.Color(0x444c59);
+  private readonly baseRibColor = new THREE.Color(0x414957);
   private readonly diveRibColor = new THREE.Color(COLOR_AMBER);
-  private readonly baseAccentColor = new THREE.Color(0x6d7787);
-  private readonly diveAccentColor = new THREE.Color(0xffc05c);
+  private readonly baseAccentColor = new THREE.Color(0x6b7585);
+  private readonly diveAccentColor = new THREE.Color(0xffbe55);
   private readonly tempColor = new THREE.Color();
 
   private frontMostZ = 0;
@@ -139,23 +126,32 @@ export class ShaftPool {
       SHAFT_SIDES,
     );
 
-    this.darkWallMaterial = new THREE.MeshStandardMaterial({
-      color: 0x262b33,
-      roughness: 0.92,
-      metalness: 0.06,
-      envMapIntensity: 0.45,
-    });
-    this.lightWallMaterial = new THREE.MeshStandardMaterial({
-      color: 0x343b46,
-      roughness: 0.86,
-      metalness: 0.08,
-      envMapIntensity: 0.55,
-    });
+    // 三阶环段明暗灰阶交替材质
+    this.wallMaterials = [
+      new THREE.MeshStandardMaterial({
+        color: 0x1f242c,
+        roughness: 0.94,
+        metalness: 0.05,
+        envMapIntensity: 0.35,
+      }),
+      new THREE.MeshStandardMaterial({
+        color: 0x2d3440,
+        roughness: 0.88,
+        metalness: 0.07,
+        envMapIntensity: 0.45,
+      }),
+      new THREE.MeshStandardMaterial({
+        color: 0x3b4452,
+        roughness: 0.84,
+        metalness: 0.08,
+        envMapIntensity: 0.52,
+      }),
+    ];
 
     this.ribMaterial = new THREE.LineBasicMaterial({
       color: this.baseRibColor.clone(),
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.4,
     });
     this.accentRibMaterial = new THREE.LineBasicMaterial({
       color: this.baseAccentColor.clone(),
@@ -165,13 +161,11 @@ export class ShaftPool {
 
     for (let i = 0; i < SHAFT_SEGMENT_COUNT; i += 1) {
       const seg = new THREE.Group();
-      const wall = new THREE.Mesh(
-        this.wallGeometry,
-        i % 2 === 0 ? this.darkWallMaterial : this.lightWallMaterial,
-      );
+      const matIdx = i % 3;
+      const wall = new THREE.Mesh(this.wallGeometry, this.wallMaterials[matIdx]);
       const ribs = new THREE.LineSegments(
         this.ribGeometry,
-        i % 4 === 0 ? this.accentRibMaterial : this.ribMaterial,
+        i % 3 === 0 ? this.accentRibMaterial : this.ribMaterial,
       );
       seg.add(wall, ribs);
       this.segments.push(seg);
@@ -181,24 +175,25 @@ export class ShaftPool {
     this.reset(0);
   }
 
-  /** 应用 1K 混凝土 PBR 贴图至深井壁面。 */
+  /** 应用 1K 混凝土 PBR 贴图并保持三阶明暗建筑纵深层次。 */
   public applyConcreteTextures(textures: ConcreteTextureSet): void {
-    const mats = [this.darkWallMaterial, this.lightWallMaterial];
-    for (let i = 0; i < mats.length; i += 1) {
-      const mat = mats[i];
+    const tints = [0x2a303a, 0x3b4351, 0x4f5868];
+    for (let i = 0; i < this.wallMaterials.length; i += 1) {
+      const mat = this.wallMaterials[i];
       mat.map = textures.diffuse;
       mat.roughnessMap = textures.roughness;
       mat.normalMap = textures.normal;
       if (textures.normal) {
         mat.normalScale.set(0.45, 0.45);
       }
-      mat.color.setHex(i === 0 ? 0x373e49 : 0x4b5361);
+      mat.color.setHex(tints[i]);
       mat.needsUpdate = true;
     }
   }
 
   public reset(startZ = 0): void {
-    const startOffset = SHAFT_SEGMENT_LENGTH;
+    // 起点延伸至 +16，覆盖第三人称后置相机视野后方
+    const startOffset = SHAFT_SEGMENT_LENGTH * 2;
     for (let i = 0; i < this.segments.length; i += 1) {
       const z = startZ + startOffset - i * SHAFT_SEGMENT_LENGTH;
       this.segments[i].position.z = z;
@@ -208,7 +203,7 @@ export class ShaftPool {
   }
 
   public update(playerZ: number, diveBlend: number): void {
-    const recycleThreshold = playerZ + SHAFT_SEGMENT_LENGTH * 1.6;
+    const recycleThreshold = playerZ + SHAFT_SEGMENT_LENGTH * 2.4;
     for (let i = 0; i < this.segments.length; i += 1) {
       const seg = this.segments[i];
       if (seg.position.z > recycleThreshold) {
@@ -221,20 +216,21 @@ export class ShaftPool {
 
   public setDiveIntensity(diveBlend: number): void {
     const t = THREE.MathUtils.clamp(diveBlend, 0, 1);
-    this.tempColor.copy(this.baseRibColor).lerp(this.diveRibColor, t * 0.72);
+    this.tempColor.copy(this.baseRibColor).lerp(this.diveRibColor, t * 0.65);
     this.ribMaterial.color.copy(this.tempColor);
-    this.ribMaterial.opacity = 0.38 + t * 0.32;
+    this.ribMaterial.opacity = 0.36 + t * 0.28;
 
-    this.tempColor.copy(this.baseAccentColor).lerp(this.diveAccentColor, t * 0.88);
+    this.tempColor.copy(this.baseAccentColor).lerp(this.diveAccentColor, t * 0.8);
     this.accentRibMaterial.color.copy(this.tempColor);
-    this.accentRibMaterial.opacity = 0.64 + t * 0.32;
+    this.accentRibMaterial.opacity = 0.62 + t * 0.28;
   }
 
   public dispose(): void {
     this.wallGeometry.dispose();
     this.ribGeometry.dispose();
-    this.darkWallMaterial.dispose();
-    this.lightWallMaterial.dispose();
+    for (let i = 0; i < this.wallMaterials.length; i += 1) {
+      this.wallMaterials[i].dispose();
+    }
     this.ribMaterial.dispose();
     this.accentRibMaterial.dispose();
   }

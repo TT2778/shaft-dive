@@ -1,4 +1,4 @@
-import { BEST_SCORE_STORAGE_KEY } from '../game/config';
+import { BEST_SCORE_STORAGE_KEY, type SensitivityPreset } from '../game/config';
 
 export type GamePhase = 'ready' | 'playing' | 'paused' | 'dead';
 export type RecordStatus = 'none' | 'approaching' | 'new';
@@ -22,7 +22,8 @@ export interface HudSnapshot {
 
 /**
  * 全中文化极简机能风去框化 HUD 与死亡演出控制器。
- * 采用差量 DOM 更新与 GPU Transform 动效，确保 60FPS 零抖动。
+ * - 死亡结算态自动淡出顶部常驻 HUD，避免与居中数据卡重复；
+ * - 脆板穿刺与擦边得分跳字直接在 3D 角色正上方轻盈弹出，紧贴玩家视觉焦点。
  */
 export class HudController {
   private readonly appEl: HTMLElement;
@@ -37,9 +38,8 @@ export class HudController {
   private readonly depthTicksEl: HTMLElement;
   private readonly pauseButtonEl: HTMLElement;
   private readonly kineticBadgeEl: HTMLElement;
-  private readonly eventToastEl: HTMLElement;
+  private readonly shatterPopEl: HTMLElement;
   private readonly nearMissEl: HTMLElement;
-  private readonly reticleEl: HTMLElement;
   private readonly flashOverlayEl: HTMLElement;
   private readonly overlayBackdropEl: HTMLElement;
   private readonly overlayEl: HTMLElement;
@@ -54,7 +54,9 @@ export class HudController {
   private readonly summaryComboEl: HTMLElement;
   private readonly summaryDepthEl: HTMLElement;
   private readonly overlayReasonEl: HTMLElement;
-  private readonly overlayPromptEl: HTMLElement;
+  private readonly startButtonEl: HTMLElement;
+  private readonly sensWrapEl: HTMLElement;
+  private readonly sensButtons: HTMLButtonElement[];
   private readonly pauseActionsEl: HTMLElement;
   private readonly retryButtonEl: HTMLButtonElement;
   private readonly retryButtonSubEl: HTMLElement;
@@ -74,9 +76,8 @@ export class HudController {
   private lastDiving = false;
   private lastRotationActive = false;
   private lastCanRestart = false;
-  private toastTimer = 0;
 
-  constructor() {
+  constructor(sensitivityButtons: HTMLButtonElement[]) {
     this.appEl = this.mustGet('app');
     this.scoreEl = this.mustGet('hud-score');
     this.multEl = this.mustGet('hud-mult');
@@ -89,9 +90,8 @@ export class HudController {
     this.depthTicksEl = this.mustGet('hud-depth-ticks');
     this.pauseButtonEl = this.mustGet('pause-button');
     this.kineticBadgeEl = this.mustGet('kinetic-badge');
-    this.eventToastEl = this.mustGet('event-toast');
+    this.shatterPopEl = this.mustGet('shatter-callout');
     this.nearMissEl = this.mustGet('near-miss-callout');
-    this.reticleEl = this.mustGet('reticle');
     this.flashOverlayEl = this.mustGet('flash-overlay');
     this.overlayBackdropEl = this.mustGet('overlay-backdrop');
     this.overlayEl = this.mustGet('overlay');
@@ -106,7 +106,9 @@ export class HudController {
     this.summaryComboEl = this.mustGet('summary-combo');
     this.summaryDepthEl = this.mustGet('summary-depth');
     this.overlayReasonEl = this.mustGet('overlay-reason');
-    this.overlayPromptEl = this.mustGet('overlay-prompt');
+    this.startButtonEl = this.mustGet('start-button');
+    this.sensWrapEl = this.mustGet('sensitivity-row');
+    this.sensButtons = sensitivityButtons;
     this.pauseActionsEl = this.mustGet('pause-actions');
     this.retryButtonEl = this.mustGet('retry-button') as HTMLButtonElement;
     this.retryButtonSubEl = this.mustGet('retry-button-sub');
@@ -123,6 +125,15 @@ export class HudController {
       throw new Error(`Missing required HUD element #${id}`);
     }
     return el;
+  }
+
+  /** 同步灵敏度三档高亮状态（PC 与触屏分别持久化）。 */
+  public setSensitivityUI(preset: SensitivityPreset): void {
+    for (const btn of this.sensButtons) {
+      const active = btn.dataset.sens === preset;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
   }
 
   /** 更新极简中文资源加载进度条，加载完毕自动淡出。 */
@@ -156,7 +167,7 @@ export class HudController {
     }
   }
 
-  public sync(state: HudSnapshot, realDelta: number): void {
+  public sync(state: HudSnapshot): void {
     const intScore = Math.floor(state.score);
     const intBest = Math.floor(state.bestScore);
     const intDepth = Math.floor(state.depthMeters);
@@ -185,7 +196,6 @@ export class HudController {
       }
     }
 
-    // 连击为 0 时直接隐藏不占位；>= 1 时弹出「×N 连击」并伴随缩放回弹 + 衰减细条
     if (state.combo !== this.lastCombo) {
       const gained = state.combo > this.lastCombo && state.combo > 0;
       this.lastCombo = state.combo;
@@ -220,7 +230,6 @@ export class HudController {
     if (intDepth !== this.lastDepth) {
       this.lastDepth = intDepth;
       this.depthEl.textContent = `${intDepth}m`;
-      // 微刻度尺随下坠深度平滑循环滚动，强化机能仪表纵深感
       const tickShift = (state.depthMeters * 1.4) % 10;
       this.depthTicksEl.style.backgroundPosition = `0 ${tickShift.toFixed(1)}px`;
     }
@@ -242,7 +251,6 @@ export class HudController {
 
     if (state.isDiving !== this.lastDiving) {
       this.lastDiving = state.isDiving;
-      this.reticleEl.classList.toggle('is-dive', state.isDiving);
       this.diveButtonEl.classList.toggle('is-active', state.isDiving);
     }
 
@@ -268,7 +276,8 @@ export class HudController {
         this.deadHeroEl.classList.remove('is-dripping');
         this.overlaySummaryEl.hidden = true;
         this.overlayReasonEl.hidden = true;
-        this.overlayPromptEl.hidden = false;
+        this.startButtonEl.hidden = false;
+        this.sensWrapEl.hidden = false;
         this.pauseActionsEl.hidden = true;
         this.retryButtonEl.hidden = true;
         this.overlayControlsEl.hidden = false;
@@ -278,7 +287,8 @@ export class HudController {
         this.deadHeroEl.hidden = true;
         this.overlaySummaryEl.hidden = true;
         this.overlayReasonEl.hidden = true;
-        this.overlayPromptEl.hidden = true;
+        this.startButtonEl.hidden = true;
+        this.sensWrapEl.hidden = false;
         this.pauseActionsEl.hidden = false;
         this.retryButtonEl.hidden = true;
         this.overlayControlsEl.hidden = false;
@@ -288,7 +298,8 @@ export class HudController {
         this.deadHeroEl.hidden = false;
         this.overlaySummaryEl.hidden = false;
         this.overlayReasonEl.hidden = false;
-        this.overlayPromptEl.hidden = true;
+        this.startButtonEl.hidden = true;
+        this.sensWrapEl.hidden = true;
         this.pauseActionsEl.hidden = true;
         this.retryButtonEl.hidden = false;
         this.overlayControlsEl.hidden = true;
@@ -316,13 +327,6 @@ export class HudController {
         }
       } else {
         this.deadHeroEl.classList.remove('is-dripping');
-      }
-    }
-
-    if (this.toastTimer > 0) {
-      this.toastTimer -= realDelta;
-      if (this.toastTimer <= 0) {
-        this.eventToastEl.classList.remove('is-visible');
       }
     }
   }
@@ -363,11 +367,21 @@ export class HudController {
     }
   }
 
-  /** 触发琥珀击碎反馈：中文短提示 + 得分弹跳 + 琥珀边缘闪光。 */
+  /** 在 3D 角色正上方轻盈弹出「+1,250 脆板穿刺」跳字，克制微闪不致过曝。 */
   public triggerShatterFeedback(bonusPoints: number, combo: number): void {
-    this.eventToastEl.textContent = `+${bonusPoints.toLocaleString('en-US')} 击碎 · ×${combo} 连击`;
-    this.eventToastEl.classList.add('is-visible');
-    this.toastTimer = 0.76;
+    this.shatterPopEl.textContent = `+${bonusPoints.toLocaleString('en-US')} 脆板穿刺${combo > 1 ? ` ×${combo}` : ''}`;
+
+    if (typeof this.shatterPopEl.animate === 'function') {
+      this.shatterPopEl.animate(
+        [
+          { opacity: 0, transform: 'translate(-50%, 10px) scale(0.9)' },
+          { opacity: 1, transform: 'translate(-50%, -2px) scale(1.06)', offset: 0.2 },
+          { opacity: 1, transform: 'translate(-50%, -14px) scale(1)', offset: 0.7 },
+          { opacity: 0, transform: 'translate(-50%, -28px) scale(0.96)' },
+        ],
+        { duration: 680, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      );
+    }
 
     if (typeof this.scoreEl.animate === 'function') {
       this.scoreEl.animate(
@@ -379,18 +393,18 @@ export class HudController {
     this.flashScreen('amber');
   }
 
-  /** 触发擦边险过反馈：极简中文「+50 险过」浮字 + 朱红边缘闪光。 */
+  /** 在 3D 角色正上方轻盈弹出「+50 擦边」浮字。 */
   public triggerNearMissFeedback(bonusPoints: number): void {
-    this.nearMissEl.textContent = `+${bonusPoints} 险过`;
+    this.nearMissEl.textContent = `+${bonusPoints} 擦边`;
     if (typeof this.nearMissEl.animate === 'function') {
       this.nearMissEl.animate(
         [
-          { opacity: 0, transform: 'translate(-50%, 10px) scale(0.92)' },
-          { opacity: 1, transform: 'translate(-50%, -2px) scale(1.04)', offset: 0.18 },
-          { opacity: 1, transform: 'translate(-50%, -10px) scale(1)', offset: 0.65 },
+          { opacity: 0, transform: 'translate(-50%, 12px) scale(0.92)' },
+          { opacity: 1, transform: 'translate(-50%, 0px) scale(1.04)', offset: 0.18 },
+          { opacity: 1, transform: 'translate(-50%, -10px) scale(1)', offset: 0.68 },
           { opacity: 0, transform: 'translate(-50%, -22px) scale(0.98)' },
         ],
-        { duration: 640, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        { duration: 620, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
       );
     }
     this.flashScreen('close');
@@ -403,8 +417,9 @@ export class HudController {
   private flashScreen(kind: 'amber' | 'close' | 'crash'): void {
     this.flashOverlayEl.dataset.kind = kind;
     if (typeof this.flashOverlayEl.animate === 'function') {
-      const peak = kind === 'crash' ? 0.62 : kind === 'amber' ? 0.25 : 0.16;
-      const duration = kind === 'crash' ? 190 : kind === 'amber' ? 140 : 120;
+      // 压低琥珀击碎闪光强度（0.11），杜绝连续破板时屏幕泛白遮挡视野
+      const peak = kind === 'crash' ? 0.54 : kind === 'amber' ? 0.11 : 0.14;
+      const duration = kind === 'crash' ? 180 : kind === 'amber' ? 95 : 110;
       this.flashOverlayEl.animate([{ opacity: peak }, { opacity: 0 }], {
         duration,
         easing: 'ease-out',
